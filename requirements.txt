@@ -1,0 +1,10 @@
+selenium>=4.20,<5
+gspread>=6,<7
+google-auth>=2.29,<3
+google-api-python-client>=2.130,<3
+openpyxl>=3.1,<4
+xlrd==2.0.1
+flask>=3,<4
+twilio>=9,<10
+requests>=2.31,<3
+gunicorn>=22,<24
