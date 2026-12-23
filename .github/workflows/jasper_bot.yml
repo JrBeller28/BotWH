@@ -1,0 +1,138 @@
+name: JasperBot - Indonesia Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      cell:
+        description: "Cell yang dijalankan (kosong = semua cell 2,3,4,5,6,7)"
+        required: false
+        type: string
+        default: ""
+      deadline:
+        description: "Target selesai WIB, format HH:MM (opsional)"
+        required: false
+        type: string
+        default: ""
+  schedule:
+    - cron: "0 7 * * 1-5"
+      timezone: "Asia/Jakarta"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jasperbot-production
+  cancel-in-progress: false
+
+jobs:
+  run-jasperbot:
+    # Runner harus didaftarkan dengan label tambahan: indonesia
+    runs-on: [self-hosted, linux, x64, indonesia]
+    timeout-minutes: 90
+
+    env:
+      JASPER_BASE_URL: ${{ secrets.JASPER_BASE_URL }}
+      JASPER_USERNAME: ${{ secrets.JASPER_USERNAME }}
+      JASPER_PASSWORD: ${{ secrets.JASPER_PASSWORD }}
+      GSHEET_ID: ${{ secrets.GSHEET_ID }}
+      GSHEET_CREDENTIALS_B64: ${{ secrets.GSHEET_CREDENTIALS_B64 }}
+      ERP_URL: ${{ secrets.ERP_URL }}
+      ERP_USERNAME: ${{ secrets.ERP_USERNAME }}
+      ERP_PASSWORD: ${{ secrets.ERP_PASSWORD }}
+      INPUT_CELL: ${{ inputs.cell || '' }}
+      INPUT_DEADLINE: ${{ inputs.deadline || '' }}
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Verify server and browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          python --version
+          google-chrome --version
+          echo "JASPER_DOWNLOAD_DIR=$RUNNER_TEMP/jasper_downloads" >> "$GITHUB_ENV"
+          echo "ERP_DOWNLOAD_DIR=$RUNNER_TEMP/erp_downloads" >> "$GITHUB_ENV"
+          echo "JASPER_EXPORT_DIR=$RUNNER_TEMP/jasper_exports" >> "$GITHUB_ENV"
+          echo "SCREENSHOT_DIR=$RUNNER_TEMP/screenshots" >> "$GITHUB_ENV"
+          rm -rf "$RUNNER_TEMP/jasper_downloads" "$RUNNER_TEMP/erp_downloads" "$RUNNER_TEMP/jasper_exports" "$RUNNER_TEMP/screenshots"
+          mkdir -p "$RUNNER_TEMP/jasper_downloads" "$RUNNER_TEMP/erp_downloads" "$RUNNER_TEMP/jasper_exports" "$RUNNER_TEMP/screenshots"
+          echo "Runner: $RUNNER_NAME"
+          echo "Timezone workflow: Asia/Jakarta"
+
+      - name: Install Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, sys
+          required = [
+              "JASPER_USERNAME", "JASPER_PASSWORD", "JASPER_BASE_URL",
+              "GSHEET_ID", "GSHEET_CREDENTIALS_B64",
+          ]
+          missing = [key for key in required if not os.getenv(key, "").strip()]
+          if missing:
+              print("Secrets belum diatur: " + ", ".join(missing), file=sys.stderr)
+              raise SystemExit(1)
+          if not os.getenv("ERP_URL"):
+              print("ERP_URL kosong; proses Cell 5 akan memakai default dari aplikasi.")
+          print("Konfigurasi wajib tersedia (nilai rahasia tidak ditampilkan).")
+          PY
+
+      - name: Run JasperBot
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ -n "$INPUT_CELL" ]]; then
+            read -r -a requested_cells <<< "$INPUT_CELL"
+            for cell in "${requested_cells[@]}"; do
+              if [[ ! "$cell" =~ ^[0-9]+$ ]]; then
+                echo "Input cell tidak valid: $cell" >&2
+                exit 2
+              fi
+              case "$cell" in
+                2|3|4|5|6|7) args+=(--cell "$cell") ;;
+                *) echo "Cell $cell tidak didukung. Gunakan 2,3,4,5,6,7." >&2; exit 2 ;;
+              esac
+            done
+          fi
+          if [[ -n "$INPUT_DEADLINE" ]]; then
+            args+=(--deadline "$INPUT_DEADLINE")
+          fi
+          python -u jasper_bot.py "${args[@]}"
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jasperbot-screenshots-${{ github.run_number }}
+          path: ${{ runner.temp }}/screenshots/
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Upload exports and downloads
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jasperbot-files-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/jasper_downloads/
+            ${{ runner.temp }}/erp_downloads/
+            ${{ runner.temp }}/jasper_exports/
+          if-no-files-found: ignore
+          retention-days: 3
